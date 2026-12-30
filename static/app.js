@@ -228,7 +228,20 @@ $("search").oninput = (e) => {
 $("show-all").onchange = (e) => { state.showAll = e.target.checked; loadTracks(); };
 
 /* ---- 弹窗动作 ---- */
-$("btn-upload").onclick = () => show("modal-upload");
+let uploadPollTimer = null;
+function resetUploadDialog() {
+  clearTimeout(uploadPollTimer);
+  uploadPollTimer = null;
+  state.uploadFiles = [];
+  $("file-input").value = "";
+  $("file-names").textContent = "";
+  $("upload-title").value = "";
+  $("upload-artist").value = "";
+  $("upload-album").value = "";
+  $("upload-progress").textContent = "";
+  $("btn-upload-submit").disabled = false;
+}
+$("btn-upload").onclick = () => { resetUploadDialog(); show("modal-upload"); };
 $("btn-edit-submit").onclick = async () => {
   try {
     const body = {
@@ -286,13 +299,25 @@ $("btn-upload-submit").onclick = () => {
     if ($("upload-album").value) fd.append("album", $("upload-album").value);
   }
   const box = $("upload-progress");
-  box.innerHTML = `<div class="upload-item">上传中…</div>`;
+  const setProgress = (text) => {
+    const line = document.createElement("div");
+    line.className = "upload-item";
+    line.textContent = text;
+    box.replaceChildren(line);
+  };
+  setProgress("上传中…");
   $("btn-upload-submit").disabled = true;
+  const progressLine = box.firstElementChild;
+  let lastPct = -1;
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "/api/tracks");
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) {
-      box.innerHTML = `<div class="upload-item">上传中 ${Math.round(e.loaded / e.total * 100)}%</div>`;
+      const pct = Math.round(e.loaded / e.total * 100);
+      if (pct !== lastPct) {
+        lastPct = pct;
+        progressLine.textContent = `上传中 ${pct}%`;
+      }
     }
   };
   xhr.onload = async () => {
@@ -300,42 +325,54 @@ $("btn-upload-submit").onclick = () => {
     let data = {};
     try { data = JSON.parse(xhr.responseText); } catch (_) {}
     if (xhr.status < 200 || xhr.status >= 300) {
-      box.innerHTML = `<div class="upload-item">失败：${esc(data.detail || xhr.statusText)}</div>`;
+      setProgress(`失败：${data.detail || xhr.statusText}`);
       toast(data.detail || "上传失败");
       return;
     }
-    const pending = new Set(data.items.map((t) => t.id));
+    const items = data.items || [];
+    // 固定行节点，只更新文本，避免反复清空重建导致弹窗高度抖动
+    const lines = items.map(() => {
+      const line = document.createElement("div");
+      line.className = "upload-item";
+      return line;
+    });
+    box.replaceChildren(...lines);
     const poll = async () => {
+      uploadPollTimer = null;
       const jobs = await api("/api/jobs").catch(() => ({ items: [] }));
       const map = Object.fromEntries(jobs.items.map((j) => [j.track_id, j]));
-      box.innerHTML = "";
+      const fulls = await Promise.all(items.map((t) =>
+        api(`/api/tracks/${t.id}`).catch(() => t)
+      ));
       let active = false;
-      for (const t of data.items) {
+      items.forEach((t, idx) => {
         const j = map[t.id];
-        const full = await api(`/api/tracks/${t.id}`).catch(() => t);
+        const full = fulls[idx];
         let text = "完成";
-        if (full.status === "failed") text = `失败：${full.error || "转码失败"}`;
-        else if (j && j.state === "running") { text = `转码 ${Math.round(j.progress * 100)}%`; active = true; }
-        else if (pending.has(t.id) && full.status !== "ready") { text = "排队中"; active = true; }
-        pending.delete(t.id);
-        const line = document.createElement("div");
-        line.className = "upload-item";
+        if (full.status === "failed") {
+          text = `失败：${full.error || "转码失败"}`;
+        } else if (full.status !== "ready" || (j && j.state === "running")) {
+          text = j && j.state === "running" ? `转码 ${Math.round(j.progress * 100)}%` : "排队中";
+          active = true;
+        }
         const cat = t.needs_review ? `待确认 → ${t.category}` : t.category;
-        line.textContent = `${t.source_name || t.filename}：${text}｜${cat}（${t.category_reason || "手动指定"}）`;
-        box.appendChild(line);
-      }
-      if (active) { state.jobTimer = setTimeout(poll, 1000); }
-      else {
-        await loadCategories(); await loadTracks();
-        toast("上传处理完成");
+        lines[idx].textContent = `${t.source_name || t.filename}：${text}｜${cat}（${t.category_reason || "手动指定"}）`;
+      });
+      if (active) {
+        uploadPollTimer = setTimeout(poll, 1000);
+      } else {
+        await loadCategories();
+        await loadTracks();
+        hide("modal-upload");
+        toast(`上传处理完成（${items.length} 首）`);
+        startJobPoll();
       }
     };
     await poll();
-    startJobPoll();
   };
   xhr.onerror = () => {
     $("btn-upload-submit").disabled = false;
-    box.innerHTML = `<div class="upload-item">网络错误</div>`;
+    setProgress("网络错误");
     toast("上传失败");
   };
   xhr.send(fd);

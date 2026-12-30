@@ -1,5 +1,5 @@
 /* 只缓存静态壳，不缓存 /api/* 与 /stream/* */
-const CACHE = "music-shell-v1";
+const CACHE = "music-shell-v2";
 const SHELL = [
   "/", "/static/index.html", "/static/app.js", "/static/style.css",
   "/static/manifest.webmanifest", "/static/icon-192.png", "/static/icon-512.png",
@@ -21,15 +21,14 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/stream/")) return;
   if (e.request.method !== "GET") return;
+  // 静态壳优先走网络，离线时回退缓存，避免版本更新后仍加载旧文件
   e.respondWith(
-    caches.match(e.request).then((hit) =>
-      hit || fetch(e.request).then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
-        }
-        return res;
-      })
-    )
+    fetch(e.request).then((res) => {
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy));
+      }
+      return res;
+    }).catch(() => caches.match(e.request))
   );
 });
