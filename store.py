@@ -121,6 +121,23 @@ class Store:
             ).fetchone()
         return track_to_dict(row) if row else None
 
+    def find_legacy_duplicate(
+        self, *, source_name: str, title: str, artist: str, duration: float,
+    ) -> dict[str, Any] | None:
+        """兼容升级前无 SHA-256 指纹的旧曲目：按来源名+元数据+时长兜底查重。"""
+        if not source_name:
+            return None
+        with self._conn() as conn:
+            row = conn.execute(
+                """SELECT * FROM tracks
+                   WHERE deleted_at IS NULL AND source_sha256 IS NULL
+                     AND source_name=? AND title=? AND artist=?
+                     AND ABS(duration - ?) <= 1.0
+                   ORDER BY created_at LIMIT 1""",
+                (source_name, title, artist, duration),
+            ).fetchone()
+        return track_to_dict(row) if row else None
+
     def get_track(self, track_id: str, include_deleted: bool = False) -> dict[str, Any] | None:
         if not TRACK_ID_RE.fullmatch(track_id or ""):
             return None

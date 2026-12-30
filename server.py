@@ -87,15 +87,15 @@ async def cors_and_auth(request: web.Request, handler):
 
 async def resolve_metadata_ex(
     form: dict[str, str], src: Path, orig_name: str,
-) -> tuple[str, str, str, dict[str, str]]:
-    """表单字段 > 源文件标签 > 文件名解析；同时返回源文件标签供自动分类使用。"""
+) -> tuple[str, str, str, dict[str, str], float]:
+    """表单字段 > 源文件标签 > 文件名解析；同时返回源文件标签与时长。"""
     info = await probe(src)
     tags = probe_tags(info)
     fn_artist, fn_title = parse_filename_meta(orig_name)
     artist = form.get("artist") or tags.get("artist") or fn_artist or ""
     title = form.get("title") or tags.get("title") or fn_title or ""
     album = form.get("album") or tags.get("album") or ""
-    return title.strip(), artist.strip(), album.strip(), tags
+    return title.strip(), artist.strip(), album.strip(), tags, probe_duration(info)
 
 
 def write_ogg_tags(src: Path, target: Path, *, title: str, artist: str,
@@ -242,6 +242,13 @@ async def handle_upload(request: web.Request) -> web.Response:
         for s in staged:
             sha = s["sha256"]
             dup = batch_seen.get(sha) or store.find_by_sha256(sha)
+            title = artist = album = ""
+            tags: dict[str, str] = {}
+            if dup is None:
+                title, artist, album, tags, dur = await resolve_metadata_ex(form, s["src"], s["orig"])
+                dup = store.find_legacy_duplicate(
+                    source_name=s["orig"], title=title, artist=artist, duration=dur,
+                )
             if dup is not None:
                 s["src"].unlink(missing_ok=True)
                 skipped.append({
@@ -250,7 +257,6 @@ async def handle_upload(request: web.Request) -> web.Response:
                     "duplicate_title": dup.get("title") or dup.get("filename"),
                 })
                 continue
-            title, artist, album, tags = await resolve_metadata_ex(form, s["src"], s["orig"])
             guess = classify_upload(
                 rel=s["orig"], title=title, artist=artist,
                 album=album, genre_tag=tags.get("genre", ""),
