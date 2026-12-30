@@ -20,6 +20,7 @@ from config import (
     PORT, TRACK_ID_RE, UPLOADS_DIR, ensure_dirs, make_filename, now_iso,
     parse_filename_meta, utc_stamp, valid_category,
 )
+from classifier import classify_upload
 from store import DeviceState, Store
 from transcoder import Transcoder, probe, probe_duration, probe_tags
 
@@ -75,17 +76,17 @@ async def cors_and_auth(request: web.Request, handler):
     return resp
 
 
-async def resolve_metadata(
+async def resolve_metadata_ex(
     form: dict[str, str], src: Path, orig_name: str,
-) -> tuple[str, str, str]:
-    """表单字段 > 源文件标签 > 文件名解析。"""
+) -> tuple[str, str, str, dict[str, str]]:
+    """表单字段 > 源文件标签 > 文件名解析；同时返回源文件标签供自动分类使用。"""
     info = await probe(src)
     tags = probe_tags(info)
     fn_artist, fn_title = parse_filename_meta(orig_name)
     artist = form.get("artist") or tags.get("artist") or fn_artist or ""
     title = form.get("title") or tags.get("title") or fn_title or ""
     album = form.get("album") or tags.get("album") or ""
-    return title.strip(), artist.strip(), album.strip()
+    return title.strip(), artist.strip(), album.strip(), tags
 
 
 def write_ogg_tags(src: Path, target: Path, *, title: str, artist: str,
@@ -213,8 +214,9 @@ async def handle_upload(request: web.Request) -> web.Response:
             s["src"].unlink(missing_ok=True)
         return err("bad_request", f"上传解析失败: {exc}", 400)
 
-    category = form.get("category") or "other"
-    if not valid_category(category):
+    raw_cat = (form.get("category") or "").strip().lower()
+    auto = (not raw_cat or raw_cat == "auto")
+    if not auto and not valid_category(raw_cat):
         for s in staged:
             s["src"].unlink(missing_ok=True)
         return err("bad_category", "分类名不合法", 400)
@@ -224,13 +226,23 @@ async def handle_upload(request: web.Request) -> web.Response:
     created: list[dict[str, Any]] = []
     try:
         for s in staged:
-            title, artist, album = await resolve_metadata(form, s["src"], s["orig"])
+            title, artist, album, tags = await resolve_metadata_ex(form, s["src"], s["orig"])
+            guess = classify_upload(
+                rel=s["orig"], title=title, artist=artist,
+                album=album, genre_tag=tags.get("genre", ""),
+            )
+            category = guess["category"] if auto else raw_cat
             filename = store.unique_filename(category, make_filename(artist, title, Path(s["orig"]).stem))
             track = store.add_track(
                 title=title, artist=artist, album=album, category=category,
                 filename=filename, status="pending", source_name=s["orig"],
             )
-            created.append(track)
+            created.append({
+                **track,
+                "category_reason": "manual" if not auto else guess["reason"],
+                "category_confidence": 1.0 if not auto else guess["confidence"],
+                "needs_review": auto and guess["needs_review"],
+            })
             transcoder.enqueue(track, s["src"])
     except Exception as exc:
         for s in staged:

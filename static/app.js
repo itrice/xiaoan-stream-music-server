@@ -55,14 +55,14 @@ async function loadCategories() {
     chips.appendChild(b);
   }
   const sel = $("upload-category");
-  sel.innerHTML = "";
+  sel.innerHTML = `<option value="auto">自动识别（推荐）</option>`;
   for (const c of items) {
     const o = document.createElement("option");
     o.value = c.name;
     o.textContent = `${c.name} (${c.count})`;
     sel.appendChild(o);
   }
-  if (items.some((c) => c.name === "other")) sel.value = "other";
+  sel.value = "auto";
   const move = $("move-options");
   move.innerHTML = "";
   for (const c of items) {
@@ -279,7 +279,7 @@ $("btn-upload-submit").onclick = () => {
   if (!state.uploadFiles.length) return toast("请先选择文件");
   const fd = new FormData();
   for (const f of state.uploadFiles) fd.append("file", f);
-  fd.append("category", $("upload-category").value || "other");
+  fd.append("category", $("upload-category").value || "auto");
   if (state.uploadFiles.length === 1) {
     if ($("upload-title").value) fd.append("title", $("upload-title").value);
     if ($("upload-artist").value) fd.append("artist", $("upload-artist").value);
@@ -320,7 +320,8 @@ $("btn-upload-submit").onclick = () => {
         pending.delete(t.id);
         const line = document.createElement("div");
         line.className = "upload-item";
-        line.textContent = `${t.source_name || t.filename}：${text}`;
+        const cat = t.needs_review ? `待确认 → ${t.category}` : t.category;
+        line.textContent = `${t.source_name || t.filename}：${text}｜${cat}（${t.category_reason || "手动指定"}）`;
         box.appendChild(line);
       }
       if (active) { state.jobTimer = setTimeout(poll, 1000); }

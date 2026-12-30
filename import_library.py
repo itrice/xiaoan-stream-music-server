@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -24,6 +23,7 @@ from config import (
     BASE_DIR, DATA_DIR, IMPORT_CONCURRENCY, MUSIC_DIR, OPUS_BITRATE,
     SAMPLE_RATE, SOURCE_MUSIC_DIR, TMP_DIR, make_filename,
 )
+from classifier import classify, repair
 from store import Store, track_to_dict
 from transcoder import probe, probe_duration
 
@@ -32,32 +32,18 @@ INFOS_PATH = TOOLS_DIR / "zmusic_infos.json"
 PLAN_PATH = TOOLS_DIR / "transcode_plan.json"
 CSV_PATH = TOOLS_DIR / "zmusic_classify_preview.csv"
 
-sys.path.insert(0, str(TOOLS_DIR))
-try:
-    import zmusic_classify as zc  # 只读复用分类规则
-except ImportError:
-    zc = None
-
 
 def load_classifier() -> dict[str, str]:
-    """返回 {rel: category}；优先读现成 CSV，缺失时现场用 zmusic_classify.py 推演。"""
+    """返回 {rel: category}；优先读现成 CSV，缺失时现场用 classifier.py 推演。"""
     if CSV_PATH.is_file():
         with CSV_PATH.open("r", encoding="utf-8-sig", newline="") as f:
             return {r["rel"]: r["category"].strip().lower() for r in csv.DictReader(f) if r.get("rel")}
-    if zc is None:
-        raise RuntimeError("分类 CSV 缺失且无法加载 tools/zmusic_classify.py")
     infos = json.loads(INFOS_PATH.read_text(encoding="utf-8"))
-    result = {}
-    for info in infos:
-        cat, _, _ = zc.classify(info)
-        result[info["rel"]] = cat
-    return result
+    return {info["rel"]: classify(info)[0] for info in infos}
 
 
 def repair_text(s: str) -> str:
-    if zc is not None and hasattr(zc, "repair"):
-        return zc.repair(s)
-    return s or ""
+    return repair(s or "")
 
 
 def build_plan(source: Path) -> list[dict[str, Any]]:
