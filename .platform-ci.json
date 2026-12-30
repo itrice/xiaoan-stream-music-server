@@ -19,7 +19,7 @@
   },
   "deploy": {
     "manifestsPath": "deploy/k8s/overlays/production",
-    "smokeTestCommand": "./scripts/smoke-test.sh",
+    "smokeTestCommand": "bash scripts/smoke-test.sh",
     "timeoutSeconds": 180,
     "rollbackOnFailure": true
   }
