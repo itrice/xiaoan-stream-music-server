@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "app": {
+    "name": "xiaoan-stream",
+    "namespace": "xiaoan-stream",
+    "deployment": "xiaoan-stream",
+    "container": "app"
+  },
+  "ci": {
+    "workingDirectory": ".",
+    "installCommand": "pip install -r requirements.txt",
+    "testCommand": "python tests/smoke_test.py --self-start"
+  },
+  "image": {
+    "name": "ghcr.io/xiaoan/xiaoan-stream",
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "pullSecret": "ghcr-pull"
+  },
+  "deploy": {
+    "manifestsPath": "deploy/k8s/overlays/production",
+    "smokeTestCommand": "./scripts/smoke-test.sh",
+    "timeoutSeconds": 180,
+    "rollbackOnFailure": true
+  }
+}

@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Runtime data
+data/
+*.db
+*.db-wal
+*.db-shm
+devices.json
+import_report.json
+catalog_preview.csv

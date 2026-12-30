@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xiaoan-stream
+  namespace: xiaoan-stream
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: xiaoan-stream
+  template:
+    metadata:
+      labels:
+        app: xiaoan-stream
+    spec:
+      serviceAccountName: xiaoan-stream
+      initContainers:
+        - name: prepare-dirs
+          image: __PLATFORM_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - "mkdir -p /mnt/extend/Music /mnt/extend/music-server/data && chown -R 1000:1000 /mnt/extend/Music /mnt/extend/music-server"
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: extend-data
+              mountPath: /mnt/extend
+      containers:
+        - name: app
+          image: __PLATFORM_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8765
+          env:
+            - name: MUSIC_DIR
+              value: /mnt/extend/Music
+            - name: DATA_DIR
+              value: /mnt/extend/music-server/data
+            - name: SOURCE_MUSIC_DIR
+              value: /srv/extend/Music
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: "8765"
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            failureThreshold: 20
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: extend-data
+              mountPath: /mnt/extend
+            - name: source-music
+              mountPath: /srv/extend/Music
+              readOnly: true
+      volumes:
+        - name: extend-data
+          hostPath:
+            path: /mnt/extend
+            type: DirectoryOrCreate
+        - name: source-music
+          hostPath:
+            path: /srv/extend/Music
+            type: Directory
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: xiaoan-stream
+  namespace: xiaoan-stream
