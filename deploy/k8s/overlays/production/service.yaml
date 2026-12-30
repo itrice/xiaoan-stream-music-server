@@ -11,5 +11,5 @@ spec:
     - name: http
       port: 8765
       targetPort: http
-      nodePort: 8765
+      nodePort: 30876
       protocol: TCP

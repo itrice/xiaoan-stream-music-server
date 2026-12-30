@@ -12,7 +12,7 @@ python server.py
 # 打开 http://127.0.0.1:8765
 ```
 
-k3s 部署：按 `D:\Andy\Projects\CICD\docs\application-onboarding.md` 接入，本仓库自带 `.platform-ci.json`、`Dockerfile`、`deploy/k8s/overlays/production`、`scripts/smoke-test.sh`。镜像名默认 `ghcr.io/xiaoan/xiaoan-stream`（可在 `.platform-ci.json` 修改）。Service 为 NodePort 8765，重启后路径与数据不变。
+k3s 部署：按 `D:\Andy\Projects\CICD\docs\application-onboarding.md` 接入，本仓库自带 `.platform-ci.json`、`Dockerfile`、`deploy/k8s/overlays/production`、`scripts/smoke-test.sh`。镜像推送至 `registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`，Service 为 NodePort 30876（容器内监听 8765），重启后访问路径与数据不变。
 
 ## 2. 配置（环境变量）
 
@@ -44,11 +44,11 @@ python import_library.py --force     # 忽略现有记录重来
 ## 4. API 速查
 
 ```bash
-curl http://192.168.1.66:8765/api/health
-curl "http://192.168.1.66:8765/api/tracks?q=周杰伦&category=pop"
-curl http://192.168.1.66:8765/api/categories
-curl -H "Range: bytes=0-999" http://192.168.1.66:8765/stream/trk_0001 -o part.ogg
-curl -X POST http://192.168.1.66:8765/api/play \
+curl http://192.168.1.66:30876/api/health
+curl "http://192.168.1.66:30876/api/tracks?q=周杰伦&category=pop"
+curl http://192.168.1.66:30876/api/categories
+curl -H "Range: bytes=0-999" http://192.168.1.66:30876/stream/trk_0001 -o part.ogg
+curl -X POST http://192.168.1.66:30876/api/play \
   -H 'Content-Type: application/json' \
   -d '{"device":"esp32","ids":["trk_0001","trk_0002"]}'
 ```
@@ -60,7 +60,7 @@ curl -X POST http://192.168.1.66:8765/api/play \
 ```json
 {"device":"esp32","seq":12,"state":"playing","volume":70,"index":0,"total":2,
  "track":{"id":"trk_0001","title":"七里香","artist":"周杰伦","duration":299.0},
- "url":"http://192.168.1.66:8765/stream/trk_0001"}
+ "url":"http://192.168.1.66:30876/stream/trk_0001"}
 ```
 
 - `seq` 在 `index` 或 `state` 变化时 +1；`pause`/`resume`/`volume` 不改 `seq`
@@ -87,7 +87,7 @@ curl -X POST http://192.168.1.66:8765/api/play \
 
 ```bash
 python tests/smoke_test.py --self-start   # 自启隔离服务，跑完整 1-12 项
-python tests/smoke_test.py --base http://192.168.1.66:8765 --quick  # 在线快速冒烟
+python tests/smoke_test.py --base http://192.168.1.66:30876 --quick  # 在线快速冒烟
 ```
 
 ## 7. 已知问题 / 偏离说明

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.gitattributes
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+data/
+*.db
+devices.json
+uploads/
+trash/
+tmp/
+.github/
+deploy/
+README.md
