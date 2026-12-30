@@ -12,7 +12,7 @@
     "testCommand": "python tests/smoke_test.py --self-start"
   },
   "image": {
-    "name": "ghcr.io/itrice/xiaoan-stream-music-server",
+    "name": "registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server",
     "context": ".",
     "dockerfile": "Dockerfile",
     "pullSecret": "aliyun-acr-pull"

@@ -71,15 +71,20 @@ curl -X POST http://192.168.1.66:30876/api/play \
 
 ## 5. CI/CD（GitFlow）
 
-分支：`dev`（开发，推送仅验证 + 构建镜像）、`main`（合并即自动部署到内网 k3s）。
+分支模型：
+- `main`：生产分支，合并即自动部署到内网 k3s
+- `dev`：集成分支，推送只验证 + 构建开发镜像，不部署
+- 功能开发从 `dev` 切分支 → PR 回 `dev` → 验证通过后 PR 合并到 `main` → 自动部署
 
 `.github/workflows/ci-cd.yml` 流程：
-1. `validate`：校验 `.platform-ci.json` 契约、执行 `python tests/smoke_test.py --self-start`
-2. `build`：构建镜像并同时推送 GHCR（`ghcr.io/itrice/xiaoan-stream-music-server`）与阿里云 ACR（`registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`），输出不可变 digest
+1. `validate`（PR / push / 手动）：校验 `.platform-ci.json` 契约，安装 ffmpeg，执行 `python tests/smoke_test.py --self-start`
+2. `build`（push 到 `dev`/`main` 或手动触发）：构建镜像并推送阿里云 ACR `registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`，tag 为 `sha-<12>`（`dev` 为 `dev-sha-<12>`），输出不可变 digest
 3. `deploy`（仅 `main`）：在 `ea-k3s` 自托管 Runner 上刷新阿里云拉取 Secret、以 `image@digest` 部署、执行容器内冒烟测试，失败自动回滚
 
-需在 GitHub 仓库配置：
-- Secrets：`ALIYUN_ACR_USERNAME`、`ALIYUN_ACR_PASSWORD`（可选 `ALIYUN_ACR_PULL_USERNAME` / `ALIYUN_ACR_PULL_PASSWORD` 用于只读拉取）
+手动构建：Actions → `Application CI CD` → Run workflow，选择 `main`（会部署）或 `dev`（仅构建）。
+
+需在 GitHub 配置（`build` 与 `deploy` 均绑定 `production` Environment，Repository secrets 或 Environment secrets 均可）：
+- Secrets：`ALIYUN_ACR_USERNAME`、`ALIYUN_ACR_PASSWORD`（需有 ACR 推送权限；可选 `ALIYUN_ACR_PULL_USERNAME` / `ALIYUN_ACR_PULL_PASSWORD` 用于只读拉取）
 - Variables（可选）：`ALIYUN_ACR_IMAGE`，默认 `registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`
 - Environment：`production`（若尚未创建，需先在 Settings → Environments 创建）
 
