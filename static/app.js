@@ -140,7 +140,8 @@ async function rowAction(act, t) {
       const ready = state.tracks.filter((x) => x.status === "ready");
       const idx = ready.findIndex((x) => x.id === t.id);
       if (idx < 0) return toast("该曲目尚未就绪");
-      startQueue(ready, idx);
+      if (state.queue[state.queueIndex]?.id === t.id) playPause();
+      else startQueue(ready, idx);
     } else if (act === "edit") {
       state.editId = t.id;
       $("edit-title").value = t.title || "";
