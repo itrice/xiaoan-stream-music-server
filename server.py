@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import mimetypes
 import os
@@ -41,6 +42,14 @@ def err(code: str, detail: str, status: int) -> web.Response:
 
 def ok(data: Any, *, status: int = 200) -> web.Response:
     return web.json_response(data, status=status, headers=CORS_HEADERS)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(CHUNK_SIZE), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def check_id(track_id: str) -> web.Response | None:
@@ -208,7 +217,10 @@ async def handle_upload(request: web.Request) -> web.Response:
                             dest.unlink(missing_ok=True)
                             return err("payload_too_large", f"单文件超过 {MAX_UPLOAD_MB} MB", 413)
                         f.write(chunk)
-                staged.append({"src": dest, "orig": part.filename, "size": size})
+                staged.append({
+                    "src": dest, "orig": part.filename, "size": size,
+                    "sha256": sha256_file(dest),
+                })
     except Exception as exc:
         for s in staged:
             s["src"].unlink(missing_ok=True)
@@ -224,8 +236,20 @@ async def handle_upload(request: web.Request) -> web.Response:
         return err("bad_request", "没有收到文件", 400)
 
     created: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    batch_seen: dict[str, dict[str, Any]] = {}
     try:
         for s in staged:
+            sha = s["sha256"]
+            dup = batch_seen.get(sha) or store.find_by_sha256(sha)
+            if dup is not None:
+                s["src"].unlink(missing_ok=True)
+                skipped.append({
+                    "source_name": s["orig"],
+                    "duplicate_of": dup["id"],
+                    "duplicate_title": dup.get("title") or dup.get("filename"),
+                })
+                continue
             title, artist, album, tags = await resolve_metadata_ex(form, s["src"], s["orig"])
             guess = classify_upload(
                 rel=s["orig"], title=title, artist=artist,
@@ -236,7 +260,9 @@ async def handle_upload(request: web.Request) -> web.Response:
             track = store.add_track(
                 title=title, artist=artist, album=album, category=category,
                 filename=filename, status="pending", source_name=s["orig"],
+                source_sha256=sha,
             )
+            batch_seen[sha] = track
             created.append({
                 **track,
                 "category_reason": "manual" if not auto else guess["reason"],
@@ -248,7 +274,7 @@ async def handle_upload(request: web.Request) -> web.Response:
         for s in staged:
             s["src"].unlink(missing_ok=True)
         return err("internal_error", f"入库失败: {exc}", 500)
-    return ok({"items": created}, status=201)
+    return ok({"items": created, "skipped": skipped}, status=201)
 
 
 async def _patch_track(request: web.Request, tid: str) -> web.Response:

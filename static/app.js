@@ -321,22 +321,25 @@ $("btn-upload-submit").onclick = () => {
     }
   };
   xhr.onload = async () => {
-    $("btn-upload-submit").disabled = false;
     let data = {};
     try { data = JSON.parse(xhr.responseText); } catch (_) {}
     if (xhr.status < 200 || xhr.status >= 300) {
+      $("btn-upload-submit").disabled = false;
       setProgress(`失败：${data.detail || xhr.statusText}`);
       toast(data.detail || "上传失败");
       return;
     }
     const items = data.items || [];
+    const skipped = data.skipped || [];
     // 固定行节点，只更新文本，避免反复清空重建导致弹窗高度抖动
-    const lines = items.map(() => {
+    const makeLine = () => {
       const line = document.createElement("div");
       line.className = "upload-item";
       return line;
-    });
-    box.replaceChildren(...lines);
+    };
+    const lines = items.map(makeLine);
+    const skipLines = skipped.map(makeLine);
+    box.replaceChildren(...lines, ...skipLines);
     const poll = async () => {
       uploadPollTimer = null;
       const jobs = await api("/api/jobs").catch(() => ({ items: [] }));
@@ -361,10 +364,13 @@ $("btn-upload-submit").onclick = () => {
       if (active) {
         uploadPollTimer = setTimeout(poll, 1000);
       } else {
+        skipped.forEach((s, idx) => {
+          skipLines[idx].textContent = `已跳过：${s.source_name}（与「${s.duplicate_title || s.duplicate_of}」重复）`;
+        });
         await loadCategories();
         await loadTracks();
         hide("modal-upload");
-        toast(`上传处理完成（${items.length} 首）`);
+        toast(`上传处理完成（${items.length} 首${skipped.length ? `，跳过 ${skipped.length} 首重复` : ""}）`);
         startJobPoll();
       }
     };

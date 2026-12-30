@@ -233,17 +233,25 @@ class SmokeTest(unittest.TestCase):
         if DATA_DIR:
             self.assertTrue(any(tid in p.name for p in (DATA_DIR / "trash").glob("*")))
 
-        # 9. 同名上传 -> (2)
+        # 9. 重复上传同一文件 -> 内容去重跳过；删除后重传应允许
         body, ct = multipart({"category": "pop"}, [("file", mp3)])
         _, _, raw = req("POST", "/api/tracks", body, {"Content-Type": ct})
         first = json.loads(raw.decode("utf-8"))["items"][0]
         wait_ready(first["id"])
         body, ct = multipart({"category": "pop"}, [("file", mp3)])
+        st, _, raw = req("POST", "/api/tracks", body, {"Content-Type": ct})
+        self.assertEqual(st, 201)
+        dup = json.loads(raw.decode("utf-8"))
+        self.assertEqual(dup["items"], [])
+        self.assertEqual(len(dup["skipped"]), 1)
+        self.assertEqual(dup["skipped"][0]["duplicate_of"], first["id"])
+        st, _ = jreq("DELETE", f"/api/tracks/{first['id']}")
+        self.assertEqual(st, 200)
+        body, ct = multipart({"category": "pop"}, [("file", mp3)])
         _, _, raw = req("POST", "/api/tracks", body, {"Content-Type": ct})
         second = json.loads(raw.decode("utf-8"))["items"][0]
         wait_ready(second["id"])
         self.assertNotEqual(first["id"], second["id"])
-        self.assertIn(" (2)", second["filename"])
 
         # 10. 伪装 mp3 的 txt
         fake = (TMP_ROOT / "fake.mp3") if TMP_ROOT else Path(tempfile.gettempdir()) / "xiaoan_fake.mp3"

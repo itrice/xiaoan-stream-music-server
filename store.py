@@ -18,7 +18,7 @@ from config import (
 
 TRACK_FIELDS = (
     "id", "title", "artist", "album", "category", "filename",
-    "duration", "size", "status", "error", "source_name",
+    "duration", "size", "status", "error", "source_name", "source_sha256",
     "created_at", "updated_at", "deleted_at",
 )
 
@@ -65,6 +65,7 @@ class Store:
               status      TEXT NOT NULL DEFAULT 'ready',
               error       TEXT,
               source_name TEXT,
+              source_sha256 TEXT,
               created_at  TEXT NOT NULL,
               updated_at  TEXT NOT NULL,
               deleted_at  TEXT
@@ -74,6 +75,14 @@ class Store:
             CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_file
               ON tracks(category, filename) WHERE deleted_at IS NULL;
             """)
+            # 兼容已有数据库
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)")}
+            if "source_sha256" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN source_sha256 TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tracks_sha "
+                "ON tracks(source_sha256) WHERE deleted_at IS NULL AND source_sha256 IS NOT NULL"
+            )
 
     def next_id(self, conn: sqlite3.Connection) -> str:
         row = conn.execute(
@@ -85,7 +94,7 @@ class Store:
         self, *, title: str, artist: str, album: str, category: str,
         filename: str, status: str = "pending", duration: float = 0.0,
         size: int = 0, error: str | None = None, source_name: str | None = None,
-        track_id: str | None = None,
+        source_sha256: str | None = None, track_id: str | None = None,
     ) -> dict[str, Any]:
         with self._conn() as conn:
             tid = track_id or self.next_id(conn)
@@ -93,13 +102,24 @@ class Store:
             conn.execute(
                 """INSERT INTO tracks
                    (id,title,artist,album,category,filename,duration,size,status,
-                    error,source_name,created_at,updated_at,deleted_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
+                    error,source_name,source_sha256,created_at,updated_at,deleted_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)""",
                 (tid, title, artist, album, category, filename, duration, size,
-                 status, error, source_name, ts, ts),
+                 status, error, source_name, source_sha256, ts, ts),
             )
             row = conn.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
         return track_to_dict(row)
+
+    def find_by_sha256(self, sha: str) -> dict[str, Any] | None:
+        """按源文件 SHA-256 查找未删除的已有曲目，用于上传幂等去重。"""
+        if not sha:
+            return None
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM tracks WHERE source_sha256=? AND deleted_at IS NULL "
+                "ORDER BY created_at LIMIT 1", (sha,)
+            ).fetchone()
+        return track_to_dict(row) if row else None
 
     def get_track(self, track_id: str, include_deleted: bool = False) -> dict[str, Any] | None:
         if not TRACK_ID_RE.fullmatch(track_id or ""):
