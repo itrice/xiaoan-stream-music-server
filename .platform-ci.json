@@ -12,10 +12,10 @@
     "testCommand": "python tests/smoke_test.py --self-start"
   },
   "image": {
-    "name": "ghcr.io/xiaoan/xiaoan-stream",
+    "name": "ghcr.io/itrice/xiaoan-stream-music-server",
     "context": ".",
     "dockerfile": "Dockerfile",
-    "pullSecret": "ghcr-pull"
+    "pullSecret": "aliyun-acr-pull"
   },
   "deploy": {
     "manifestsPath": "deploy/k8s/overlays/production",

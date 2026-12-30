@@ -16,6 +16,8 @@ spec:
         app: xiaoan-stream
     spec:
       serviceAccountName: xiaoan-stream
+      imagePullSecrets:
+        - name: aliyun-acr-pull
       initContainers:
         - name: prepare-dirs
           image: __PLATFORM_IMAGE__

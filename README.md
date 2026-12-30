@@ -69,14 +69,28 @@ curl -X POST http://192.168.1.66:8765/api/play \
 - 播完 POST `/api/devices/{device}/ended`；播控用 `POST /api/control`（`pause|resume|next|prev|stop|volume`）
 - `url` 由请求的 `Host` 头拼接，确保 ESP32 与后台请求能直接访问；`Content-Type: audio/ogg`
 
-## 5. 验收
+## 5. CI/CD（GitFlow）
+
+分支：`dev`（开发，推送仅验证 + 构建镜像）、`main`（合并即自动部署到内网 k3s）。
+
+`.github/workflows/ci-cd.yml` 流程：
+1. `validate`：校验 `.platform-ci.json` 契约、执行 `python tests/smoke_test.py --self-start`
+2. `build`：构建镜像并同时推送 GHCR（`ghcr.io/itrice/xiaoan-stream-music-server`）与阿里云 ACR（`registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`），输出不可变 digest
+3. `deploy`（仅 `main`）：在 `ea-k3s` 自托管 Runner 上刷新阿里云拉取 Secret、以 `image@digest` 部署、执行容器内冒烟测试，失败自动回滚
+
+需在 GitHub 仓库配置：
+- Secrets：`ALIYUN_ACR_USERNAME`、`ALIYUN_ACR_PASSWORD`（可选 `ALIYUN_ACR_PULL_USERNAME` / `ALIYUN_ACR_PULL_PASSWORD` 用于只读拉取）
+- Variables（可选）：`ALIYUN_ACR_IMAGE`，默认 `registry.cn-hangzhou.aliyuncs.com/ayzr/xiaoan-stream-music-server`
+- Environment：`production`（若尚未创建，需先在 Settings → Environments 创建）
+
+## 6. 验收
 
 ```bash
 python tests/smoke_test.py --self-start   # 自启隔离服务，跑完整 1-12 项
 python tests/smoke_test.py --base http://192.168.1.66:8765 --quick  # 在线快速冒烟
 ```
 
-## 6. 已知问题 / 偏离说明
+## 7. 已知问题 / 偏离说明
 
 - 仅输出 Ogg Opus（单格式）；iOS Safari 兼容与 MP3 内容协商暂不实现，留待 V2。
 - 设备队列与转码任务为进程内状态；`devices.json` 与 SQLite 落盘持久化，重启不丢，但重启时未完成转码任务会重新入队。
