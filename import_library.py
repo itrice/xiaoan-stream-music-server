@@ -21,11 +21,12 @@ from typing import Any
 
 from config import (
     BASE_DIR, DATA_DIR, IMPORT_CONCURRENCY, MUSIC_DIR, OPUS_BITRATE,
-    SAMPLE_RATE, SOURCE_MUSIC_DIR, TMP_DIR, make_filename,
+    SAMPLE_RATE, SOURCE_MUSIC_DIR, TMP_DIR, make_filename, now_iso,
 )
 from classifier import classify, repair
 from store import Store, track_to_dict
-from transcoder import probe, probe_duration
+import transcoder
+from transcoder import generate_esp32, probe, probe_duration
 
 TOOLS_DIR = BASE_DIR.parent / "tools"
 INFOS_PATH = TOOLS_DIR / "zmusic_infos.json"
@@ -149,6 +150,14 @@ async def transcode_one(
         if stream.get("codec_name") != "opus" or int(stream.get("channels") or 0) != 2 or dur <= 0:
             tmp_out.unlink(missing_ok=True)
             return {"rel": row["rel"], "id": tid, "ok": False, "error": "输出校验失败"}
+        ok_esp32, esp32_reason, esp32_size = await generate_esp32(
+            {"id": tid, "title": row["title"], "artist": row["artist"],
+             "album": row["album"], "category": row["category"]},
+            src, music_dir, dur,
+        )
+        if not ok_esp32:
+            tmp_out.unlink(missing_ok=True)
+            return {"rel": row["rel"], "id": tid, "ok": False, "error": esp32_reason}
         local_tmp = target.parent / f".{tid}.{uuid.uuid4().hex}.tmp.ogg"
         try:
             shutil.copyfile(tmp_out, local_tmp)
@@ -159,7 +168,7 @@ async def transcode_one(
             tmp_out.unlink(missing_ok=True)
             return {"rel": row["rel"], "id": tid, "ok": False, "error": f"落盘失败: {exc}"}
         return {"rel": row["rel"], "id": tid, "ok": True, "duration": round(dur, 3),
-                "size": target.stat().st_size}
+                "size": target.stat().st_size, "esp32_size": esp32_size}
 
 
 def main() -> None:
@@ -174,6 +183,7 @@ def main() -> None:
 
     music_dir, data_dir = args.music_dir, args.data_dir
     tmp_dir = data_dir / "tmp"
+    transcoder.TMP_DIR = tmp_dir
     (data_dir / "uploads").mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -228,6 +238,7 @@ def main() -> None:
             title=r["title"], artist=r["artist"], album=r["album"],
             category=r["category"], filename=r["filename"],
             status="ready", duration=res["duration"], size=res["size"],
+            esp32_size=res.get("esp32_size"), esp32_updated_at=now_iso(),
             source_name=r["rel"], track_id=res["id"],
         )
     data_dir.mkdir(parents=True, exist_ok=True)

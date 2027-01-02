@@ -19,6 +19,7 @@ from config import (
 TRACK_FIELDS = (
     "id", "title", "artist", "album", "category", "filename",
     "duration", "size", "status", "error", "source_name", "source_sha256",
+    "esp32_size", "esp32_updated_at",
     "created_at", "updated_at", "deleted_at",
 )
 
@@ -26,6 +27,7 @@ TRACK_FIELDS = (
 def track_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = {k: row[k] for k in TRACK_FIELDS}
     d["stream_url"] = f"/stream/{d['id']}"
+    d["esp32_stream_url"] = f"/stream/{d['id']}/esp32"
     return d
 
 
@@ -66,6 +68,8 @@ class Store:
               error       TEXT,
               source_name TEXT,
               source_sha256 TEXT,
+              esp32_size INTEGER,
+              esp32_updated_at TEXT,
               created_at  TEXT NOT NULL,
               updated_at  TEXT NOT NULL,
               deleted_at  TEXT
@@ -79,6 +83,10 @@ class Store:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(tracks)")}
             if "source_sha256" not in cols:
                 conn.execute("ALTER TABLE tracks ADD COLUMN source_sha256 TEXT")
+            if "esp32_size" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN esp32_size INTEGER")
+            if "esp32_updated_at" not in cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN esp32_updated_at TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tracks_sha "
                 "ON tracks(source_sha256) WHERE deleted_at IS NULL AND source_sha256 IS NOT NULL"
@@ -348,7 +356,8 @@ class DeviceState:
                     "id": t["id"], "title": t["title"],
                     "artist": t["artist"], "duration": t["duration"],
                 }
-                url = f"http://{host}/stream/{t['id']}"
+                # 设备队列面向 ESP32-S3，直接下发预生成的单声道 Ogg/Opus 流
+                url = f"http://{host}/stream/{t['id']}/esp32"
         return {
             "device": dev, "seq": st["seq"], "state": state,
             "volume": st["volume"], "index": idx, "total": len(queue),

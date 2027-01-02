@@ -1,6 +1,9 @@
-# 音乐流媒体服务 v2.0
+# 音乐流媒体服务 v2.1
 
-单进程 aiohttp 音乐服务，输出 **Ogg Opus**（ESP32-S3 `OggDemuxer` + `esp_opus_dec_decode` 链路），部署于内网单节点 k3s。
+单进程 aiohttp 音乐服务，输出 **Ogg Opus**（ESP32-S3 `OggDemuxer` + `esp_opus_dec_decode` 链路），另预生成 **ESP32 专用单声道 Ogg/Opus** 派生流，部署于内网单节点 k3s。
+
+- 访问地址：`http://xiaoan-stream-music.home.arpa`（Traefik Ingress，80 端口）或 `http://192.168.1.66:30876`（NodePort）
+- 稳定只读接口契约：[docs/API.md](docs/API.md)，机器可读版 `GET /api/docs`
 
 ## 1. 启动
 
@@ -26,8 +29,11 @@ k3s 部署：按 `D:\Andy\Projects\CICD\docs\application-onboarding.md` 接入�
 | `MAX_UPLOAD_MB` | `200` | 单文件上传上限 |
 | `TRANSCODE_CONCURRENCY` | `2` | 运行时 ffmpeg 并发 |
 | `IMPORT_CONCURRENCY` | `4` | 导入工具 ffmpeg 并发 |
-| `OPUS_BITRATE` | `64k` | libopus 码率 |
-| `SAMPLE_RATE` | `24000` | 送入编码器的重采样率（Ogg Opus 容器采样率恒为 48000） |
+| `OPUS_BITRATE` | `64k` | 双声道主输出 libopus 码率 |
+| `SAMPLE_RATE` | `24000` | 双声道送入编码器的重采样率（Ogg Opus 容器采样率恒为 48000） |
+| `ESP32_BITRATE` | `48k` | ESP32 单声道派生流码率 |
+| `ESP32_INPUT_SAMPLE_RATE` | `24000` | ESP32 送入编码器采样率 |
+| `ESP32_FRAME_DURATION_MS` | `60` | ESP32 音频包时长（固定，单包 ≤ 2048 字节） |
 
 k3s 清单通过 hostPath 将宿主机 `/mnt/extend` 挂到容器 `/mnt/extend`，`/srv/extend/Music` 只读挂载；initContainer 负责创建目录并授权 UID 1000。
 
@@ -39,16 +45,26 @@ python import_library.py             # 幂等导入（已入库的 (category, fi
 python import_library.py --force     # 忽略现有记录重来
 ```
 
-分类优先读 `tools/zmusic_classify_preview.csv`，缺失时直接调用 `tools/zmusic_classify.py` 的 `classify()` 现场推演（只读，不改原脚本）。结果写入 `DATA_DIR/import_report.json` 与 `DATA_DIR/catalog_preview.csv`。
+分类优先读 `tools/zmusic_classify_preview.csv`，缺失时直接调用 `classifier.py` 现场推演（无路径依赖）。导入时同步生成 ESP32 单声道派生文件。结果写入 `DATA_DIR/import_report.json` 与 `DATA_DIR/catalog_preview.csv`。
+
+对已入库但缺少 ESP32 派生文件的曲库，执行补生成（幂等）：
+
+```bash
+python backfill_esp32.py --dry-run
+python backfill_esp32.py
+```
 
 ## 4. API 速查
 
+完整只读契约见 [docs/API.md](docs/API.md)，机器可读版 `GET /api/docs`。
+
 ```bash
-curl http://192.168.1.66:30876/api/health
-curl "http://192.168.1.66:30876/api/tracks?q=周杰伦&category=pop"
-curl http://192.168.1.66:30876/api/categories
-curl -H "Range: bytes=0-999" http://192.168.1.66:30876/stream/trk_0001 -o part.ogg
-curl -X POST http://192.168.1.66:30876/api/play \
+curl http://xiaoan-stream-music.home.arpa/api/health
+curl http://xiaoan-stream-music.home.arpa/api/docs
+curl "http://xiaoan-stream-music.home.arpa/api/tracks?status=ready&q=周杰伦&limit=30&offset=0"
+curl http://xiaoan-stream-music.home.arpa/api/categories
+curl -H "Range: bytes=0-999" http://xiaoan-stream-music.home.arpa/stream/trk_0001/esp32 -o esp32.ogg
+curl -X POST http://xiaoan-stream-music.home.arpa/api/play \
   -H 'Content-Type: application/json' \
   -d '{"device":"esp32","ids":["trk_0001","trk_0002"]}'
 ```
@@ -60,14 +76,14 @@ curl -X POST http://192.168.1.66:30876/api/play \
 ```json
 {"device":"esp32","seq":12,"state":"playing","volume":70,"index":0,"total":2,
  "track":{"id":"trk_0001","title":"七里香","artist":"周杰伦","duration":299.0},
- "url":"http://192.168.1.66:30876/stream/trk_0001"}
+ "url":"http://xiaoan-stream-music.home.arpa/stream/trk_0001/esp32"}
 ```
 
 - `seq` 在 `index` 或 `state` 变化时 +1；`pause`/`resume`/`volume` 不改 `seq`
 - 每次轮询都要比对 `state` 与 `volume`；仅当 `seq` 变化且 `state=="playing"` 时用 `url` 拉流播放
 - `state != "playing"` 时 `track` 与 `url` 均为 `null`
 - 播完 POST `/api/devices/{device}/ended`；播控用 `POST /api/control`（`pause|resume|next|prev|stop|volume`）
-- `url` 由请求的 `Host` 头拼接，确保 ESP32 与后台请求能直接访问；`Content-Type: audio/ogg`
+- `url` 由请求的 `Host` 头拼接并指向 `/stream/{id}/esp32`（单声道 24kHz/48kbps/60ms），`Content-Type: audio/ogg`
 
 ## 5. CI/CD（GitFlow）
 
@@ -101,3 +117,4 @@ python tests/smoke_test.py --base http://192.168.1.66:30876 --quick  # 在线快
 - 设备队列与转码任务为进程内状态；`devices.json` 与 SQLite 落盘持久化，重启不丢，但重启时未完成转码任务会重新入队。
 - 回收站 `DATA_DIR/trash/` 与失败上传暂存 `DATA_DIR/uploads/` 无自动清理，需定期人工检查。
 - Ogg Opus 通过 ffprobe 看到的 `sample_rate` 恒为 `48000`（Opus 规范），`-ar 24000` 仅限制送入编码器的音频带宽。
+- 升级到 v2.1 后，已有曲目需执行一次 `python backfill_esp32.py` 生成 ESP32 单声道派生文件；在此之前 `/stream/{id}/esp32` 会返回 503。

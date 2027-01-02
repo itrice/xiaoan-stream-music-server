@@ -182,6 +182,66 @@ class SmokeTest(unittest.TestCase):
         st, hdrs, _ = req("GET", f"/stream/{tid}", headers={"Range": "bytes=99999999-"})
         self.assertEqual(st, 416)
 
+        # ESP32 单声道派生流
+        st, hdrs, esp_raw = req("GET", f"/stream/{tid}/esp32")
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs["content-type"], "audio/ogg")
+        self.assertEqual(hdrs["x-stream-profile"], "esp32-mono")
+        self.assertEqual(hdrs["accept-ranges"], "bytes")
+        esp_file = TMP_ROOT / "esp32_profile.ogg" if TMP_ROOT else Path(tempfile.gettempdir()) / "xiaoan_esp32_profile.ogg"
+        esp_file.write_bytes(esp_raw)
+        info = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-print_format", "json",
+            "-show_format", "-show_streams", str(esp_file),
+        ]))
+        audio_stream = next(s for s in info["streams"] if s["codec_type"] == "audio")
+        self.assertEqual(info["format"]["format_name"], "ogg")
+        self.assertEqual(audio_stream["codec_name"], "opus")
+        self.assertEqual(int(audio_stream["channels"]), 1)
+        packets = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "packet=size,duration_time", "-of", "csv=p=0", str(esp_file),
+        ]).decode().splitlines()
+        sizes = [int(line.split(",")[1]) for line in packets if "," in line]
+        durs = [float(line.split(",")[0]) for line in packets if "," in line]
+        self.assertTrue(sizes and max(sizes) <= 2048)
+        self.assertGreaterEqual(sum(1 for d in durs if 0.055 <= d <= 0.065) / len(durs), 0.95)
+
+        # HEAD / Range / 416 on ESP32 profile
+        st, hdrs, head_raw = req("HEAD", f"/stream/{tid}/esp32")
+        self.assertEqual(st, 200)
+        self.assertEqual(head_raw, b"")
+        self.assertEqual(int(hdrs["content-length"]), len(esp_raw))
+        st, hdrs, part = req("GET", f"/stream/{tid}/esp32", headers={"Range": "bytes=0-999"})
+        self.assertEqual(st, 206)
+        self.assertEqual(hdrs["content-range"], f"bytes 0-999/{len(esp_raw)}")
+        self.assertEqual(len(part), 1000)
+
+        # 只读契约与文档
+        st, data = jreq("GET", "/api/docs")
+        self.assertEqual(st, 200)
+        self.assertEqual(data["version"], "2.1")
+        self.assertIn("read_only_endpoints", data)
+        self.assertIn("ogg_specs", data)
+        st, data = jreq("GET", "/api/tracks?status=ready&limit=30&offset=0")
+        self.assertEqual(st, 200)
+        self.assertIn("items", data)
+        self.assertIn("size", track)
+        self.assertIn("updated_at", track)
+        self.assertIn("esp32_size", track)
+        self.assertIn("esp32_updated_at", track)
+        self.assertEqual(track["esp32_stream_url"], f"/stream/{tid}/esp32")
+
+        # 流文件损坏 -> 503（仅自启隔离模式，避免动线上数据）
+        if SELF_START and MUSIC_DIR:
+            esp_target = MUSIC_DIR / "esp32" / f"{tid}.ogg"
+            if esp_target.is_file():
+                backup = esp_target.read_bytes()
+                esp_target.write_bytes(b"NOT_OGG_DATA")
+                st, _, _ = req("GET", f"/stream/{tid}/esp32")
+                self.assertEqual(st, 503)
+                esp_target.write_bytes(backup)
+
         if not QUICK:
             self._test_05_to_10(tid, mp3)
 
@@ -191,7 +251,7 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(st, 200)
         seq = data["now"]["seq"]
         self.assertEqual(data["now"]["state"], "playing")
-        self.assertTrue(data["now"]["url"].endswith(f"/stream/{tid}"))
+        self.assertTrue(data["now"]["url"].endswith(f"/stream/{tid}/esp32"))
         st, data = jreq("GET", "/api/devices/esp32/now")
         self.assertEqual(data["seq"], seq)
         st, data = jreq("POST", "/api/devices/esp32/ended")
@@ -229,6 +289,8 @@ class SmokeTest(unittest.TestCase):
         st, _ = jreq("GET", f"/api/tracks/{tid}")
         self.assertEqual(st, 404)
         st, _, _ = req("GET", f"/stream/{tid}")
+        self.assertEqual(st, 404)
+        st, _, _ = req("GET", f"/stream/{tid}/esp32")
         self.assertEqual(st, 404)
         if DATA_DIR:
             self.assertTrue(any(tid in p.name for p in (DATA_DIR / "trash").glob("*")))

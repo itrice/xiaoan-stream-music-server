@@ -9,9 +9,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from mutagen.oggopus import OggOpus
+
 from config import (
-    MUSIC_DIR, OPUS_BITRATE, SAMPLE_RATE, TMP_DIR, TRANSCODE_CONCURRENCY,
-    UPLOADS_DIR, now_iso,
+    ESP32_BITRATE, ESP32_FRAME_DURATION_MS, ESP32_INPUT_SAMPLE_RATE,
+    ESP32_MAX_PACKET_BYTES, MUSIC_DIR, OPUS_BITRATE, SAMPLE_RATE, TMP_DIR,
+    TRANSCODE_CONCURRENCY, UPLOADS_DIR, esp32_path, now_iso,
 )
 from store import Store
 
@@ -50,6 +53,134 @@ def probe_tags(info: dict[str, Any]) -> dict[str, str]:
 def _tail_lines(text: str, n: int = 20) -> str:
     lines = [ln for ln in text.splitlines() if ln.strip()]
     return "\n".join(lines[-n:])
+
+
+async def probe_packets(path: Path) -> tuple[int, list[float]]:
+    """返回 (最大 Opus 包字节数, 包时长秒列表)；探测失败返回 (0, [])。"""
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "packet=size,duration_time",
+        "-of", "csv=p=0", str(path),
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        out, _ = await proc.communicate()
+        if proc.returncode != 0:
+            return 0, []
+        max_size = 0
+        durations: list[float] = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 2:
+                continue
+            try:
+                size = int(parts[1])
+            except ValueError:
+                continue
+            max_size = max(max_size, size)
+            try:
+                durations.append(float(parts[0]))
+            except ValueError:
+                pass
+        return max_size, durations
+    except (OSError, ValueError):
+        return 0, []
+
+
+def _metadata_args(track: dict[str, Any], tid: str) -> list[str]:
+    return [
+        "-metadata", f"title={track.get('title', '')}",
+        "-metadata", f"artist={track.get('artist', '')}",
+        "-metadata", f"album={track.get('album', '')}",
+        "-metadata", f"genre={track.get('category', 'other')}",
+        "-metadata", f"track_id={tid}",
+    ]
+
+
+def esp32_ffmpeg_cmd(src: Path, dst: Path, track: dict[str, Any], tid: str) -> list[str]:
+    """ESP32-S3 专用单声道 Ogg/Opus，预生成；60ms 帧、48kbps、24kHz 输入带宽。"""
+    return [
+        "ffmpeg", "-y", "-hide_banner", "-nostdin",
+        "-i", str(src), "-vn", "-map", "0:a:0",
+        "-ac", "1", "-ar", str(ESP32_INPUT_SAMPLE_RATE),
+        "-c:a", "libopus", "-b:a", ESP32_BITRATE,
+        "-frame_duration", str(ESP32_FRAME_DURATION_MS),
+        *_metadata_args(track, tid),
+        "-f", "ogg", str(dst),
+    ]
+
+
+async def verify_esp32(path: Path, expected_duration: float = 0.0) -> tuple[bool, str, int]:
+    """二次探测确认单声道 Ogg/Opus、60ms 帧、单包 <= 2KB，返回 (通过, 原因, 字节数)。"""
+    info = await probe(path)
+    fmt = info.get("format", {})
+    stream = next(
+        (s for s in info.get("streams", []) if s.get("codec_type") == "audio"), {}
+    )
+    if fmt.get("format_name") != "ogg" or stream.get("codec_name") != "opus":
+        return False, "输出校验失败：非 Ogg/Opus", 0
+    if int(stream.get("channels") or 0) != 1:
+        return False, "输出校验失败：非单声道", 0
+    if stream.get("channel_layout") not in (None, "mono"):
+        return False, "输出校验失败：声道布局非 mono", 0
+    try:
+        audio = OggOpus(str(path))
+        if audio.info.channels != 1:
+            return False, "输出校验失败：mutagen 检测到非单声道", 0
+    except Exception as exc:
+        return False, f"输出校验失败：无法解析 OggOpus ({exc})", 0
+
+    dur = probe_duration(info)
+    if dur <= 0:
+        return False, "输出校验失败：时长为 0", 0
+    if expected_duration > 0 and abs(dur - expected_duration) > max(2.0, expected_duration * 0.01):
+        return False, f"输出时长偏差过大：{dur:.2f}s vs {expected_duration:.2f}s", 0
+
+    max_size, durations = await probe_packets(path)
+    if max_size <= 0 or max_size > ESP32_MAX_PACKET_BYTES:
+        return False, f"输出校验失败：单包 {max_size} 字节超过 {ESP32_MAX_PACKET_BYTES} 字节限制", 0
+    if durations:
+        ok_frames = sum(1 for d in durations if 0.055 <= d <= 0.065)
+        if ok_frames / len(durations) < 0.95:
+            return False, "输出校验失败：音频包时长不是 60ms", 0
+    return True, "", int(fmt.get("size") or path.stat().st_size)
+
+
+async def generate_esp32(
+    track: dict[str, Any], src: Path, music_dir: Path = MUSIC_DIR,
+    expected_duration: float = 0.0,
+) -> tuple[bool, str, int]:
+    """从 src 生成并二次校验 ESP32 单声道文件，原子落盘到 MUSIC_DIR/esp32/{id}.ogg。"""
+    tid = track["id"]
+    tmp_out = TMP_DIR / f"{tid}.{uuid.uuid4().hex}.esp32.ogg"
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *esp32_ffmpeg_cmd(src, tmp_out, track, tid),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            return False, _tail_lines(stderr.decode("utf-8", "replace")) or "ESP32 ffmpeg 转码失败", 0
+        passed, reason, size = await verify_esp32(tmp_out, expected_duration)
+        if not passed:
+            return False, reason, 0
+        target = esp32_path(tid, music_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        local_tmp = target.parent / f".{tid}.{uuid.uuid4().hex}.tmp.ogg"
+        try:
+            shutil.copyfile(tmp_out, local_tmp)
+            os.replace(local_tmp, target)
+        except OSError as exc:
+            local_tmp.unlink(missing_ok=True)
+            return False, f"ESP32 文件落盘失败: {exc}", 0
+        return True, "", size
+    except OSError as exc:
+        return False, f"无法启动 ESP32 ffmpeg: {exc}", 0
+    finally:
+        tmp_out.unlink(missing_ok=True)
 
 
 class Transcoder:
@@ -201,6 +332,15 @@ class Transcoder:
             fail("输出时长为 0")
             return
 
+        # 两个 profile 全部校验通过后才标记 ready；ESP32 单声道文件在转码阶段预生成
+        ok_esp32, esp32_reason, esp32_size = await generate_esp32(
+            track, src, self.music_dir, out_dur
+        )
+        if not ok_esp32:
+            tmp_out.unlink(missing_ok=True)
+            fail(esp32_reason)
+            return
+
         target = self.music_dir / track["category"] / track["filename"]
         target.parent.mkdir(parents=True, exist_ok=True)
         # 临时文件写到目标同目录，确保 os.replace 原子且不跨卷
@@ -212,11 +352,13 @@ class Transcoder:
         except OSError as exc:
             local_tmp.unlink(missing_ok=True)
             tmp_out.unlink(missing_ok=True)
+            esp32_path(tid, self.music_dir).unlink(missing_ok=True)
             fail(f"落盘失败: {exc}")
             return
 
         self.store.update_track(
             tid, duration=round(out_dur, 3), size=target.stat().st_size,
+            esp32_size=esp32_size, esp32_updated_at=now_iso(),
             status="ready", error=None, updated_at=now_iso(),
         )
         if not replace_ready and src.parent == UPLOADS_DIR:

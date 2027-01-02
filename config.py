@@ -34,6 +34,13 @@ IMPORT_CONCURRENCY = _env_int("IMPORT_CONCURRENCY", 4)
 OPUS_BITRATE = os.environ.get("OPUS_BITRATE", "64k")
 SAMPLE_RATE = _env_int("SAMPLE_RATE", 24000)
 
+# ESP32-S3 专用单声道 profile：预生成，不在请求时临时转码
+ESP32_DIR_NAME = "esp32"
+ESP32_BITRATE = os.environ.get("ESP32_BITRATE", "48k")
+ESP32_INPUT_SAMPLE_RATE = _env_int("ESP32_INPUT_SAMPLE_RATE", 24000)
+ESP32_FRAME_DURATION_MS = 60
+ESP32_MAX_PACKET_BYTES = 2048
+
 DB_PATH = DATA_DIR / "music.db"
 DEVICES_PATH = DATA_DIR / "devices.json"
 UPLOADS_DIR = DATA_DIR / "uploads"
@@ -71,8 +78,14 @@ def utc_stamp() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
+def esp32_path(track_id: str, music_dir: Path = MUSIC_DIR) -> Path:
+    """ESP32 单声道派生文件路径；按稳定 id 命名，与分类/改名解耦。"""
+    return music_dir / ESP32_DIR_NAME / f"{track_id}.ogg"
+
+
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, UPLOADS_DIR, TMP_DIR, TRASH_DIR, MUSIC_DIR):
+    for d in (DATA_DIR, UPLOADS_DIR, TMP_DIR, TRASH_DIR, MUSIC_DIR,
+              MUSIC_DIR / ESP32_DIR_NAME):
         d.mkdir(parents=True, exist_ok=True)
     for cat in FIXED_CATEGORIES:
         (MUSIC_DIR / cat).mkdir(parents=True, exist_ok=True)
